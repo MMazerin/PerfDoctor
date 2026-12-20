@@ -1,6 +1,6 @@
-# mm. PerfDoctor · 0.2.0 β
+# mm. PerfDoctor · 0.2.1 β
 
-**[Unreal Editor 5.9 · Windows x64 · ZIP](https://github.com/MMazerin/PerfDoctor/releases/tag/v0.2.0)**
+**[Unreal Editor 5.9 · Windows x64 · ZIP](https://github.com/MMazerin/PerfDoctor/releases/tag/v0.2.1)**
 
 ## Français
 
@@ -9,10 +9,10 @@ Mesurez une scène, sélectionnez des réglages temporaires et comparez deux cap
 ### Installation et essai
 
 1. Fermez Unreal. Conservez une copie de votre ancienne version hors du dossier Plugins. Décompressez le ZIP dans le projet pour obtenir `Plugins/PerfDoctor/PerfDoctor.uplugin`. Activez **mm. PerfDoctor** et redémarrez. Utilisez le binaire avec le même build d’Unreal. Les autres builds nécessitent une recompilation.
-2. Ouvrez **Outils → mm. PerfDoctor**. Hors antenne, fixez votre cadence cible et lancez **A · Diagnostiquer**. Gardez la vue active. Une capture commence après 30 images de stabilisation et mesure 600 intervalles entre fins d’image. Stop annule la capture.
+2. Ouvrez **Outils → mm. PerfDoctor**. Hors antenne, fixez votre cadence cible et lancez **A · Diagnostiquer**. Gardez la vue 3D visible en temps réel à côté du panneau. Après 30 images de stabilisation, la capture mesure 600 intervalles entre fins de cycle ayant effectivement dessiné cette vue. Une absence de rendu pendant cinq secondes annule la capture. Stop annule la capture.
 3. Vérifiez les pistes, puis cochez un essai à la fois. Les options sans réduction possible, verrouillées ou de priorité supérieure sont grisées. Vérifiez la valeur proposée et confirmez **Sauver et appliquer**. Ces changements concernent tout l’éditeur. Ils peuvent dégrader l’image. Une vue peut ignorer la résolution interne et les ombres virtuelles peuvent ignorer la limite des ombres classiques.
-4. Attendez la stabilisation puis lancez **B · Comparer** avec le même cadrage, le même trajet et la même résolution de sortie. Une baisse du P95 et une hausse du 1 % low sont favorables. Vérifiez aussi l’image. Répétez pour écarter un effet de chauffe. **Restaurer** retire les essais. Fermer l’onglet déclenche aussi la restauration.
-5. Ouvrez **Rapport** puis choisissez **Imprimer** et une imprimante PDF. Les rapports HTML locaux peuvent contenir des noms de ressources. La commande console `PerfDoctor.Capture` lance A puis B pour les mesures suivantes.
+4. Attendez la stabilisation puis lancez **B · Comparer** avec le même cadrage, le même trajet et la même résolution de sortie. Utilisez **Mesurer B puis restaurer** pour retirer les essais dès la fin ou en cas d’annulation. Le changement de niveau ou de dimensions de la vue invalide la comparaison. Dans la vue éditeur, dix poses sont comparées et un écart supérieur à 10 cm ou 1° déclenche un avertissement. Une baisse du P95 et une hausse du 1 % low sont favorables. Vérifiez aussi l’image. Répétez pour écarter un effet de chauffe. **Restaurer** retire les essais. Fermer l’onglet déclenche aussi la restauration.
+5. Ouvrez **Rapport** puis choisissez **Imprimer** et une imprimante PDF. Les rapports HTML locaux peuvent contenir des noms de ressources. La commande console `PerfDoctor.Capture` lance A puis B pour les mesures suivantes sans ouvrir le panneau.
 
 ### Sauvegardes et limites
 
@@ -29,10 +29,10 @@ Measure a scene, select temporary settings and compare two captures in a Slate p
 ### Installation and trial
 
 1. Close Unreal. Keep a copy of the previous version outside Plugins. Extract the ZIP into the project to obtain `Plugins/PerfDoctor/PerfDoctor.uplugin`. Enable **mm. PerfDoctor** and restart. Use the binary with the matching Unreal build. Other builds require recompilation.
-2. Open **Tools → mm. PerfDoctor**. Off air, set your target frame rate and run **A · Diagnose**. Keep the viewport active. Each capture waits 30 warm-up frames and measures 600 intervals between frame ends. Stop cancels capture.
+2. Open **Tools → mm. PerfDoctor**. Off air, set your target frame rate and run **A · Diagnose**. Keep the realtime 3D viewport visible beside the panel. After 30 warm-up frames, the capture measures 600 intervals between frame ends that drew the selected view. Five seconds without rendering cancels capture. Stop cancels capture.
 3. Review the checks and select one trial at a time. Options that cannot be reduced, are locked or have higher priority are disabled. Check the proposed value and confirm **Back up and apply**. Changes affect the entire editor. Image quality may decrease. A viewport can override internal resolution and virtual shadows may ignore the conventional shadow limit.
-4. Let the scene settle and run **B · Compare** with the same framing, path and output resolution. Lower P95 and higher 1% low are favorable. Check image quality too. Repeat to rule out warm-up effects. **Restore** removes trials. Closing the tab also triggers restoration.
-5. Open **Report**, choose **Print** and select a PDF printer. Local HTML reports may include asset names. The console command `PerfDoctor.Capture` runs A and then B for subsequent measurements.
+4. Let the scene settle and run **B · Compare** with the same framing, path and output resolution. Choose **Measure B then restore** to remove trials at completion or cancellation. A level or viewport size change invalidates the comparison. In the editor viewport, ten poses are compared and a difference above 10 cm or 1° triggers a warning. Lower P95 and higher 1% low are favorable. Check image quality too. Repeat to rule out warm-up effects. **Restore** removes trials. Closing the tab also triggers restoration.
+5. Open **Report**, choose **Print** and select a PDF printer. Local HTML reports may include asset names. The console command `PerfDoctor.Capture` runs A and then B for subsequent measurements without opening the panel.
 
 ### Backups and limitations
 

@@ -1,5 +1,8 @@
 #include "CoreMinimal.h"
 #include "Editor.h"
+#include "LevelEditorViewport.h"
+#include "Engine/GameViewportClient.h"
+#include "UnrealClient.h"
 #include "EngineUtils.h"
 #include "Engine/StaticMesh.h"
 #include "Components/StaticMeshComponent.h"

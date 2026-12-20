@@ -29,9 +29,38 @@ class FDoctor : public IModuleInterface
     double Target=50, Last=0;
     int32 Warmup=0;
     bool Running=false, Second=false;
-    FDelegateHandle TickHandle;
+    FDelegateHandle TickHandle, RenderHandle;
+    bool Drew=false, Changed=false, AutoRestore=false;
+    FString Notice, ViewInfo;
+    FIntPoint Size=FIntPoint::ZeroValue, ReferenceSize=FIntPoint::ZeroValue;
+    TWeakObjectPtr<UWorld> StartWorld, ReferenceWorld;
+    FViewport* StartView=nullptr;
+    TArray<FTransform> Path, ReferencePath;
+    IConsoleObject* TestCommand=nullptr;
+    IConsoleObject* DrawCommand=nullptr;
     IConsoleObject* Command=nullptr;
 
+    static UWorld* World()
+    {
+        return GEditor->PlayWorld ? GEditor->PlayWorld.Get() : GEditor->GetEditorWorldContext().World();
+    }
+    static FViewport* View()
+    {
+        if (GEditor->PlayWorld && GEditor->GameViewport) return GEditor->GameViewport->Viewport;
+        if (GCurrentLevelEditingViewportClient) return GCurrentLevelEditingViewportClient->Viewport;
+        for (auto* C:GEditor->GetLevelViewportClients())
+            if (C && C->Viewport && C->IsPerspective()) return C->Viewport;
+        return nullptr;
+    }
+    void Rendered(FViewport* V)
+    {
+        if (!V || V!=View()) return;
+        const FIntPoint Dim=V->GetSizeXY();
+        if (Dim.X<1 || Dim.Y<1) return;
+        if (!StartView) { StartView=V; Size=Dim; }
+        Changed |= StartView!=V || Dim!=Size;
+        Drew=true;
+    }
     void Register()
     {
         FToolMenuOwnerScoped Owner(this);
@@ -43,47 +72,98 @@ class FDoctor : public IModuleInterface
     {
         if (Running || (B && !A.Fps)) return;
         Samples.Reset(600);
+        Path.Reset(10);
         Running=true;
         Second=B;
+        Notice.Empty();
+        StartView=nullptr;
+        StartWorld=World();
+        Changed=Drew=false;
+        Last=FPlatformTime::Seconds();
         Warmup=30;
         Settings.Empty();
         for (auto& O:Options)
             if (auto* C=Var(O.Key)) Settings+=O.Key+TEXT(" = ")+C->GetString()+TEXT("\n");
+        RenderHandle=UGameViewportClient::OnViewportRendered().AddRaw(this,&FDoctor::Rendered);
         TickHandle=FCoreDelegates::OnEndFrame.AddRaw(this,&FDoctor::Tick);
     }
     void Stop()
     {
-        if (Running) FCoreDelegates::OnEndFrame.Remove(TickHandle);
+        if (Running)
+        {
+            FCoreDelegates::OnEndFrame.Remove(TickHandle);
+            UGameViewportClient::OnViewportRendered().Remove(RenderHandle);
+        }
         Running=false;
+        if (AutoRestore)
+        {
+            AutoRestore=false;
+            Trial.Restore();
+            UE_LOG(LogTemp,Display,TEXT("PerfDoctor %s"),*Trial.Status);
+        }
     }
     void Tick()
     {
         const double Now=FPlatformTime::Seconds();
         const double Dt=(Now-Last)*1000.;
+        if (!StartWorld.IsValid() || World()!=StartWorld.Get() || Changed ||
+            (Second && (ReferenceWorld!=StartWorld || (StartView && ReferenceSize!=Size))) || (!Drew && Dt>5000))
+        {
+            Notice=!Drew && Dt>5000 ?
+                TEXT("Capture annulée · afficher la vue 3D en temps réel / Capture cancelled · show the realtime viewport") :
+                TEXT("Vue ou niveau modifié · refaire A / View or level changed · repeat A");
+            UE_LOG(LogTemp,Warning,TEXT("PerfDoctor %s"),*Notice);
+            Stop();
+            return;
+        }
+        if (!Drew) return;
+        Drew=false;
         Last=Now;
         if (Warmup>0){--Warmup;return;}
         if (Dt<=0) return;
+        if (!GEditor->PlayWorld && GCurrentLevelEditingViewportClient && Samples.Num()%60==0)
+        {
+            const auto* Camera=GCurrentLevelEditingViewportClient;
+            Path.Emplace(Camera->GetViewRotation(),Camera->GetViewLocation());
+        }
         Samples.Add(FSample{{Dt,FPlatformTime::ToMilliseconds(GGameThreadTime),
             FPlatformTime::ToMilliseconds(GRenderThreadTime),GDynamicRHI ? FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()) : 0.,
             FPlatformTime::ToMilliseconds(GRHIThreadTime)}});
         if (Samples.Num()<600) return;
+        const bool Restoring=AutoRestore;
+        Scene=Inspect(World());
         Stop();
         Current.Analyze(Samples,Target);
+        ViewInfo=FString::Printf(TEXT("Vue / Viewport  %d × %d px    •    %s"),Size.X,Size.Y,
+            GEditor->PlayWorld ? TEXT("PIE") : TEXT("Éditeur / Editor"));
         Delta=Current.Compare(Second ? A : FResult());
         if (Second)
         {
+            if (Path.Num()==10 && ReferencePath.Num()==10)
+            {
+                double Distance=0, Angle=0;
+                for (int32 I=0;I<Path.Num();++I)
+                {
+                    Distance=FMath::Max(Distance,FVector::Dist(Path[I].GetLocation(),ReferencePath[I].GetLocation()));
+                    Angle=FMath::Max(Angle,FMath::RadiansToDegrees(Path[I].GetRotation().AngularDistance(ReferencePath[I].GetRotation())));
+                }
+                Delta+=FString::Printf(TEXT("\nCaméra · écarts max sur 10 points / Camera · max differences over 10 samples    %.1f cm    %.2f°"),Distance,Angle);
+                if (Distance>10 || Angle>1)
+                    Delta+=TEXT("\nTrajets différents · comparaison fragile / Different paths · unreliable comparison");
+            }
+            else Delta+=TEXT("\nTrajet non vérifié / Camera path unchecked");
             if (Settings==BaselineSettings)
                 Delta+=TEXT("\nRéglages suivis identiques / Tracked settings unchanged");
             Delta+=TEXT("\nÉcart observé, à confirmer en répétant A / Observed difference, repeat A to confirm");
         }
-        if (!Second){ A=Current; BaselineSettings=Settings; }
-        Scene=Inspect(GEditor->PlayWorld ? GEditor->PlayWorld.Get() : GEditor->GetEditorWorldContext().World());
+        if (Restoring) Delta+=TEXT("\n")+Trial.Status;
+        if (!Second){ A=Current; BaselineSettings=Settings; ReferenceWorld=StartWorld; ReferenceSize=Size; ReferencePath=Path; }
         Export();
         UE_LOG(LogTemp,Display,TEXT("PerfDoctor %s %s %s"),*Current.Head,*Delta,*Output);
     }
     void Export()
     {
-        FString Report=FString::Printf(TEXT("%.3f fps · %.3f ms\n"),Target,1000./Target);
+        FString Report=FString::Printf(TEXT("%.3f fps · %.3f ms\n%s\n"),Target,1000./Target,*ViewInfo);
         if (Second) Report+=TEXT("A\n")+A.Head+TEXT("\n")+BaselineSettings+TEXT("\nB\n");
         Report+=Current.Head+TEXT("\n")+Delta+TEXT("\n\n")+Current.Detail+TEXT("\n")+Current.Advice+
             TEXT("\n\n")+Settings+TEXT("\n")+Scene;
@@ -122,17 +202,18 @@ class FDoctor : public IModuleInterface
                 .IsEnabled_Lambda([Enabled]{return Enabled();})
                 .OnClicked_Lambda([Action]{Action();return FReply::Handled();});
         };
-        Line([]{return TEXT("mm. PerfDoctor    /    Unreal    0.2");},Mint,17);
+        Line([]{return TEXT("mm. PerfDoctor    /    Unreal    0.2.1");},Mint,17);
         Line([]{return TEXT("01    Cadence cible / Target frame rate");},Mint,12);
         Box->AddSlot().AutoHeight().Padding(4)[SNew(SSpinBox<double>).MinValue(1.).MaxValue(240.)
             .Value_Lambda([this]{return Target;}).IsEnabled_Lambda([this]{return !Running && Trial.Active.IsEmpty();})
-            .OnValueChanged_Lambda([this](double V){if (V!=Target){Target=V; A={};Current={};Delta.Empty();Scene.Empty();Output.Empty();}})];
+            .OnValueChanged_Lambda([this](double V){if (V!=Target){Target=V; A={};Current={};Delta.Empty();Scene.Empty();Output.Empty();ViewInfo.Empty();Notice.Empty();}})];
         Line([this]{return FString::Printf(TEXT("%.3f fps   •   %.3f ms    /    %d images / frames"),Target,1000./Target,Running ? Samples.Num():600);});
         Box->AddSlot().AutoHeight().Padding(4)[SNew(SHorizontalBox)
             +SHorizontalBox::Slot().AutoWidth()[Button(TEXT("A   Diagnostiquer / Diagnose"),[this]{Begin(false);},[this]{return !Running && Trial.Active.IsEmpty();})]
             +SHorizontalBox::Slot().AutoWidth().Padding(5,0)[Button(TEXT("B   Comparer / Compare"),[this]{Begin(true);},[this]{return !Running && A.Fps>0;})]
             +SHorizontalBox::Slot().AutoWidth()[Button(TEXT("Stop"),[this]{Stop();},[this]{return Running;})]];
-        Line([this]{return Running ? FString(TEXT("Capture en cours / Recording…")) : Current.Head;},Mint,13);
+        Line([this]{return Notice;},Amber);
+        Line([this]{return Running ? FString(TEXT("Capture en cours / Recording…")) : ViewInfo+TEXT("\n")+Current.Head;},Mint,13);
         Line([this]{return Delta;},Amber,11);
         Line([this]{return Current.Detail;});
         Line([]{return TEXT("02    Pistes et confiance / Checks and confidence");},Mint,12);
@@ -168,6 +249,10 @@ class FDoctor : public IModuleInterface
                 }
             },[this]{return A.Fps && !Running && Trial.Active.IsEmpty() && Options.ContainsByPredicate([](const FOption& O){return O.Checked;});})]
             +SHorizontalBox::Slot().AutoWidth().Padding(5,0)[Button(TEXT("Restaurer / Restore"),[this]{Trial.Restore();},[this]{return !Running && !Trial.Active.IsEmpty();})]];
+        Box->AddSlot().AutoHeight().Padding(4)[Button(TEXT("Mesurer B puis restaurer / Measure B then restore"),[this]{
+            AutoRestore=true;
+            Begin(true);
+        },[this]{return !Running && A.Fps>0 && !Trial.Active.IsEmpty();})];
         Line([this]{return Trial.Status;},Amber);
         Line([]{return TEXT("03    Scène et mémoire / Scene and memory");},Mint,12);
         Line([this]{return Scene;});
@@ -189,9 +274,35 @@ public:
         Command=IConsoleManager::Get().RegisterConsoleCommand(TEXT("PerfDoctor.Capture"),TEXT("Mesurer A puis B / Capture A then B"),
             FConsoleCommandDelegate::CreateLambda([this]{
                 if (!GEditor || Running) return;
-                FGlobalTabmanager::Get()->TryInvokeTab(Id);
                 Begin(A.Fps>0);
             }),ECVF_Default);
+#if WITH_DEV_AUTOMATION_TESTS
+        if (FApp::IsUnattended() && FParse::Param(FCommandLine::Get(),TEXT("RenderOffscreen")) &&
+            FParse::Param(FCommandLine::Get(),TEXT("PerfDoctorTrialQA")))
+        {
+            DrawCommand=IConsoleManager::Get().RegisterConsoleCommand(TEXT("PerfDoctor.QA.Draw"),
+                TEXT("Dessiner une vue hors écran / Draw one offscreen view"),FConsoleCommandDelegate::CreateLambda([]{
+                    if (!GEditor || GEditor->PlayWorld) return;
+                    if (FViewport* V=View())
+                    {
+                        if (V->GetSizeXY()==FIntPoint::ZeroValue) V->SetInitialSize(FIntPoint(1280,720));
+                        if (V->GetSizeXY().X>0 && V->GetSizeXY().Y>0) V->Draw(false);
+                    }
+                }),ECVF_Default);
+            TestCommand=IConsoleManager::Get().RegisterConsoleCommand(TEXT("PerfDoctor.QA.Bloom"),
+                TEXT("Essai hors écran / Offscreen trial"),FConsoleCommandDelegate::CreateLambda([this]{
+                    if (Running || !A.Fps || !Trial.Active.IsEmpty()) return;
+                    FOption O=Options.Last();
+                    O.Cached=Var(O.Key);
+                    if (!O.Available()) return;
+                    O.Preview=O.Cached->GetString();
+                    O.Checked=true;
+                    if (!Trial.Apply({O})) return;
+                    AutoRestore=true;
+                    Begin(true);
+                }),ECVF_Default);
+        }
+#endif
         UToolMenus::RegisterStartupCallback(FSimpleMulticastDelegate::FDelegate::CreateRaw(this,&FDoctor::Register));
     }
     void ShutdownModule() override
@@ -201,6 +312,8 @@ public:
         Trial.Restore();
         if (auto P=Tab.Pin()) P->RequestCloseTab();
         if (Command) IConsoleManager::Get().UnregisterConsoleObject(Command,false);
+        if (TestCommand) IConsoleManager::Get().UnregisterConsoleObject(TestCommand,false);
+        if (DrawCommand) IConsoleManager::Get().UnregisterConsoleObject(DrawCommand,false);
         UToolMenus::UnRegisterStartupCallback(this);
         UToolMenus::UnregisterOwner(this);
         FGlobalTabmanager::Get()->UnregisterNomadTabSpawner(Id);
