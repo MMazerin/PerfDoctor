@@ -19,8 +19,25 @@ struct FOption
     FString Preview;
     IConsoleVariable* Cached = nullptr;
 
+    FLevelEditorViewportClient* ViewClient() const
+    {
+        return Key==TEXT("r.ScreenPercentage") && GEditor && !GEditor->PlayWorld ?
+            GCurrentLevelEditingViewportClient : nullptr;
+    }
+
+    FString Read() const
+    {
+        if (auto* V=ViewClient())
+            return FString::FromInt(V->IsPreviewingScreenPercentage() ? V->GetPreviewScreenPercentage() :
+                FMath::RoundToInt(100.f*V->GetDefaultPrimaryResolutionFractionTarget()));
+        return Cached ? Cached->GetString() : FString(TEXT("—"));
+    }
+
     bool Available() const
     {
+        if (auto* V=ViewClient())
+            return V->SupportsPreviewResolutionFraction() && FCString::Atoi(*Read())>FCString::Atoi(*Target);
+        if (Key==TEXT("r.ScreenPercentage") && GEditor && !GEditor->PlayWorld) return false;
         IConsoleVariable* C = Cached;
         return C && !C->TestFlags(ECVF_ReadOnly) && !C->TestFlags(ECVF_Cheat) &&
                (uint32(C->GetFlags()) & uint32(ECVF_SetByMask)) < uint32(ECVF_SetByPreview) &&
@@ -40,6 +57,10 @@ struct FTrial
     TArray<FChange> Active;
     FString File, Status;
     FName Tag;
+    TWeakPtr<SEditorViewport> ScreenWidget;
+    bool WasPreview=false;
+    int32 StoredPercent=0;
+    static constexpr uint32 ViewPriority=0xffffffff;
 
     static uint32 Priority(IConsoleVariable* C)
     {
@@ -53,6 +74,20 @@ struct FTrial
         for (int32 I=Active.Num()-1; I>=0; --I)
         {
             const FChange& Item = Active[I];
+            if (Item.Priority==ViewPriority)
+            {
+                auto Widget=ScreenWidget.Pin();
+                auto V=Widget ? Widget->GetViewportClient() : nullptr;
+                if (V && V->IsPreviewingScreenPercentage() && V->GetPreviewScreenPercentage()==FCString::Atoi(*Item.After))
+                {
+                    V->SetPreviewScreenPercentage(StoredPercent);
+                    V->SetPreviewingScreenPercentage(WasPreview);
+                    Clean &= V->GetPreviewScreenPercentage()==StoredPercent && V->IsPreviewingScreenPercentage()==WasPreview;
+                }
+                else Clean=false;
+                Active.RemoveAt(I);
+                continue;
+            }
             IConsoleVariable* C = Var(Item.Key);
             if (!C) { Clean=false; continue; }
             C->Unset(ECVF_SetByPreview,Tag);
@@ -73,10 +108,21 @@ struct FTrial
         {
             if (!O.Checked) continue;
             IConsoleVariable* C = Var(O.Key);
-            if (!C || C!=O.Cached || !O.Available() || C->GetString() != O.Preview)
+            if (!C || C!=O.Cached || !O.Available() || O.Read() != O.Preview)
             {
                 Status = TEXT("Valeurs modifiées, resélectionner / Values changed, select again");
                 return false;
+            }
+            if (auto* V=O.ViewClient())
+            {
+                ScreenWidget=V->GetEditorViewportWidget();
+                if (!ScreenWidget.IsValid()) { Status=TEXT("Vue indisponible / View unavailable"); return false; }
+                StoredPercent=V->GetPreviewScreenPercentage();
+                WasPreview=V->IsPreviewingScreenPercentage();
+                Body+=FString::Printf(TEXT("Viewport.ScreenPercentage\t%s\t%s\tpreview=%d stored=%d\n"),
+                    *O.Preview,*O.Target,int32(WasPreview),StoredPercent);
+                Plan.Add({O.Key,O.Preview,O.Target,ViewPriority});
+                continue;
             }
             Plan.Add({O.Key, O.Preview, O.Target, Priority(C)});
             Body += FString::Printf(TEXT("%s\t%s\t%s\t%u\n"), *O.Key, *O.Preview, *O.Target, Priority(C));
@@ -100,6 +146,21 @@ struct FTrial
         Tag=FName(*FPaths::GetBaseFilename(File));
         for (const FChange& Item : Plan)
         {
+            if (Item.Priority==ViewPriority)
+            {
+                auto Widget=ScreenWidget.Pin();
+                auto V=Widget ? Widget->GetViewportClient() : nullptr;
+                if (V && V.Get()==GCurrentLevelEditingViewportClient)
+                {
+                    V->SetPreviewScreenPercentage(FCString::Atoi(*Item.After));
+                    V->SetPreviewingScreenPercentage(true);
+                    Active.Add(Item);
+                    if (V->IsPreviewingScreenPercentage() && V->GetPreviewScreenPercentage()==FCString::Atoi(*Item.After)) continue;
+                }
+                Restore();
+                Status=TEXT("Échec de prévisualisation / Preview failed · ")+Status;
+                return false;
+            }
             IConsoleVariable* C = Var(Item.Key);
             if (C && Priority(C) == Item.Priority && C->GetString() == Item.Before)
             {

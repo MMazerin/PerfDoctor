@@ -1,6 +1,8 @@
 #include "CoreMinimal.h"
 #include "Editor.h"
 #include "LevelEditorViewport.h"
+#include "SEditorViewport.h"
+#include "Slate/SceneViewport.h"
 #include "Engine/GameViewportClient.h"
 #include "UnrealClient.h"
 #include "EngineUtils.h"

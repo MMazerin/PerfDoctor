@@ -7,7 +7,7 @@ struct FSample
 };
 struct FResult
 {
-    double Fps=0, P95=0, Low=0;
+    double Fps=0, P95=0, Low=0, GPU50=0, GPU95=0;
     int32 Miss=0, Spike=0;
     FString Head, Detail, Advice;
     TArray<double> Times;
@@ -32,7 +32,7 @@ struct FResult
         Low=1000.*K/Tail;
         Fps=1000.*N/Sum;
         P95=Sorted[FMath::CeilToInt(N*.95)-1];
-        const double Threshold=FMath::Max(Budget*1.5, Sorted[(N-1)/2]*2);
+        const double Threshold=FMath::Max(Budget*1.5, Sorted[(N-1)/2]+Sorted[N/2]);
         for (double T:Times) Spike+=T>Threshold;
         Head=FString::Printf(TEXT("%.1f fps    •    1%% low  %.1f fps    •    P95  %.2f ms\n%d / %d hors budget / over budget     •     %d pics / spikes > %.2f ms"),
             Fps,Low,P95,Miss,N,Spike,Threshold);
@@ -58,8 +58,11 @@ struct FResult
                 Detail+=TEXT("— indisponible ou figé / unavailable or frozen\n");
                 continue;
             }
+            const double Median=(V[(V.Num()-1)/2]+V[V.Num()/2])*.5;
+            const double Percentile=V[FMath::CeilToInt(.95*V.Num())-1];
+            if (J==3 && V.Num()>=N*.9) { GPU50=Median; GPU95=Percentile; }
             Detail+=FString::Printf(TEXT("P50  %.2f    P95  %.2f    Max  %.2f ms    ·    n=%d\n"),
-                V[(V.Num()-1)/2],V[FMath::CeilToInt(.95*V.Num())-1],V.Last(),V.Num());
+                Median,Percentile,V.Last(),V.Num());
             if (J && Hits)
             {
                 const TCHAR* Confidence=(Hits>=10 && Hits*2>=Miss && V.Num()>=N*.9)
@@ -76,8 +79,27 @@ struct FResult
     FString Compare(const FResult& A) const
     {
         if (!A.Fps) return TEXT("Référence A / Baseline A");
-        return FString::Printf(TEXT("B − A    %+.1f fps    •    P95 %+.2f ms    •    1%% low %+.1f fps    •    pics / spikes %+d"),
+        FString Summary=FString::Printf(TEXT("B − A    %+.1f fps    •    P95 %+.2f ms    •    1%% low %+.1f fps    •    pics / spikes %+d"),
             Fps-A.Fps,P95-A.P95,Low-A.Low,Spike-A.Spike);
+        if (GPU50>0 && A.GPU50>0)
+            Summary+=FString::Printf(TEXT("\nGPU P50  %.2f → %.2f ms  (%+.2f ms)    •    GPU P95  %.2f → %.2f ms"),
+                A.GPU50,GPU50,GPU50-A.GPU50,A.GPU95,GPU95);
+        else Summary+=TEXT("\nGPU · données insuffisantes / insufficient data");
+        return Summary;
+    }
+
+    FString Recheck(const FResult& A,const FResult& B) const
+    {
+        if (GPU50<=0 || A.GPU50<=0 || B.GPU50<=0) return TEXT("GPU · données insuffisantes / insufficient data");
+        const double Change=B.GPU50-(GPU50+A.GPU50)*.5;
+        const double Drift=FMath::Abs(GPU50-A.GPU50);
+        FString Summary=FString::Printf(TEXT("GPU P50 · A / B / A′    %.2f / %.2f / %.2f ms\nB − moyenne des témoins / mean baseline    %+.2f ms    •    écart des témoins / baseline spread    %.2f ms"),
+            A.GPU50,B.GPU50,GPU50,Change,Drift);
+        if (FMath::Abs(Change)<=Drift)
+            Summary+=TEXT("\nÉcart couvert par la variation des témoins / Difference within baseline variation");
+        else
+            Summary+=TEXT("\nÉcart à confirmer sur un autre passage / Repeat the trial to confirm");
+        return Summary;
     }
 };
 

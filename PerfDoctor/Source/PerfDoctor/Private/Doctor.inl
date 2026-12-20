@@ -31,12 +31,16 @@ class FDoctor : public IModuleInterface
     bool Running=false, Second=false;
     FDelegateHandle TickHandle, RenderHandle;
     bool Drew=false, Changed=false, AutoRestore=false;
+    bool CanRecheck=false, CleanRestore=false;
+    FResult LastTrial;
+    FString LastSettings;
     FString Notice, ViewInfo;
     FIntPoint Size=FIntPoint::ZeroValue, ReferenceSize=FIntPoint::ZeroValue;
     TWeakObjectPtr<UWorld> StartWorld, ReferenceWorld;
     FViewport* StartView=nullptr;
     TArray<FTransform> Path, ReferencePath;
     IConsoleObject* TestCommand=nullptr;
+    IConsoleObject* BenchCommand=nullptr;
     IConsoleObject* DrawCommand=nullptr;
     IConsoleObject* Command=nullptr;
 
@@ -83,7 +87,10 @@ class FDoctor : public IModuleInterface
         Warmup=30;
         Settings.Empty();
         for (auto& O:Options)
-            if (auto* C=Var(O.Key)) Settings+=O.Key+TEXT(" = ")+C->GetString()+TEXT("\n");
+        {
+            O.Cached=Var(O.Key);
+            if (O.Cached) Settings+=(O.ViewClient() ? FString(TEXT("Viewport.ScreenPercentage")) : O.Key)+TEXT(" = ")+O.Read()+TEXT("\n");
+        }
         RenderHandle=UGameViewportClient::OnViewportRendered().AddRaw(this,&FDoctor::Rendered);
         TickHandle=FCoreDelegates::OnEndFrame.AddRaw(this,&FDoctor::Tick);
     }
@@ -98,7 +105,7 @@ class FDoctor : public IModuleInterface
         if (AutoRestore)
         {
             AutoRestore=false;
-            Trial.Restore();
+            CleanRestore=Trial.Restore();
             UE_LOG(LogTemp,Display,TEXT("PerfDoctor %s"),*Trial.Status);
         }
     }
@@ -136,9 +143,13 @@ class FDoctor : public IModuleInterface
         Current.Analyze(Samples,Target);
         ViewInfo=FString::Printf(TEXT("Vue / Viewport  %d × %d px    •    %s"),Size.X,Size.Y,
             GEditor->PlayWorld ? TEXT("PIE") : TEXT("Éditeur / Editor"));
+        const bool FollowUp=!Second && A.Fps && CanRecheck && StartWorld==ReferenceWorld &&
+            Size==ReferenceSize && Settings==BaselineSettings;
+        CanRecheck=false;
         Delta=Current.Compare(Second ? A : FResult());
-        if (Second)
+        if (Second || FollowUp)
         {
+            bool Matched=false;
             if (Path.Num()==10 && ReferencePath.Num()==10)
             {
                 double Distance=0, Angle=0;
@@ -150,11 +161,22 @@ class FDoctor : public IModuleInterface
                 Delta+=FString::Printf(TEXT("\nCaméra · écarts max sur 10 points / Camera · max differences over 10 samples    %.1f cm    %.2f°"),Distance,Angle);
                 if (Distance>10 || Angle>1)
                     Delta+=TEXT("\nTrajets différents · comparaison fragile / Different paths · unreliable comparison");
+                else Matched=true;
             }
             else Delta+=TEXT("\nTrajet non vérifié / Camera path unchecked");
-            if (Settings==BaselineSettings)
+            if (Second && Settings==BaselineSettings)
                 Delta+=TEXT("\nRéglages suivis identiques / Tracked settings unchanged");
-            Delta+=TEXT("\nÉcart observé, à confirmer en répétant A / Observed difference, repeat A to confirm");
+            if (Second)
+                Delta+=TEXT("\nÉcart observé, à confirmer en répétant A / Observed difference, repeat A to confirm");
+            if (Second && Matched && Restoring && CleanRestore && Settings!=BaselineSettings)
+            {
+                LastTrial=Current;
+                LastSettings=Settings;
+                CanRecheck=true;
+                Delta+=TEXT("\nRelancer A pour contrôler la variation / Run A again to check baseline variation");
+            }
+            if (FollowUp && Matched)
+                Delta+=TEXT("\n")+Current.Recheck(A,LastTrial)+TEXT("\nB · essai précédent / previous trial\n")+LastSettings;
         }
         if (Restoring) Delta+=TEXT("\n")+Trial.Status;
         if (!Second){ A=Current; BaselineSettings=Settings; ReferenceWorld=StartWorld; ReferenceSize=Size; ReferencePath=Path; }
@@ -202,7 +224,7 @@ class FDoctor : public IModuleInterface
                 .IsEnabled_Lambda([Enabled]{return Enabled();})
                 .OnClicked_Lambda([Action]{Action();return FReply::Handled();});
         };
-        Line([]{return TEXT("mm. PerfDoctor    /    Unreal    0.2.1");},Mint,17);
+        Line([]{return TEXT("mm. PerfDoctor    /    Unreal    0.3.0");},Mint,17);
         Line([]{return TEXT("01    Cadence cible / Target frame rate");},Mint,12);
         Box->AddSlot().AutoHeight().Padding(4)[SNew(SSpinBox<double>).MinValue(1.).MaxValue(240.)
             .Value_Lambda([this]{return Target;}).IsEnabled_Lambda([this]{return !Running && Trial.Active.IsEmpty();})
@@ -223,7 +245,12 @@ class FDoctor : public IModuleInterface
                 return FString(TEXT("GPU · tester une seule réduction à la fois / GPU · try one reduction at a time"));
             return Current.Fps ? FString(TEXT("Aucune surcharge GPU corrélée · essais visuels facultatifs / No correlated GPU overrun · optional visual trials")) : FString();
         },Mint);
-        Line([]{return TEXT("Hors antenne · cocher les essais souhaités. Les réglages sont globaux à l’éditeur.\nOff air · select trials. Settings affect the entire editor.");},Amber);
+        Line([]{return TEXT("Hors antenne · la résolution de prévisualisation vise la vue active. Les autres essais sont globaux.\nOff air · preview resolution affects the active view. Other trials are global.");},Amber);
+        Line([]{
+            static const auto* VSM=Var(TEXT("r.Shadow.Virtual.Enable"));
+            return VSM && VSM->GetInt()!=0 ?
+                FString(TEXT("Ombres virtuelles actives · la limite des ombres classiques peut être sans effet.\nVirtual shadows active · the conventional shadow limit may have no effect.")) : FString();
+        },Amber);
         for (auto& O:Options)
         {
             O.Cached=Var(O.Key);
@@ -232,17 +259,16 @@ class FDoctor : public IModuleInterface
                 .IsChecked_Lambda([&O]{return O.Checked ? ECheckBoxState::Checked:ECheckBoxState::Unchecked;})
                 .OnCheckStateChanged_Lambda([&O](ECheckBoxState State){
                     O.Checked=State==ECheckBoxState::Checked;
-                    if (auto* C=Var(O.Key)) O.Preview=C->GetString();
+                    O.Preview=O.Read();
                 })
                 [SNew(STextBlock).AutoWrapText(true).Text_Lambda([&O]{
-                    auto* C=O.Cached;
-                    return Txt(O.Caption+TEXT("\n")+O.Key+TEXT("    ")+(C ? C->GetString():FString(TEXT("—")))+
+                    return Txt(O.Caption+TEXT("\n")+(O.ViewClient() ? FString(TEXT("Viewport.ScreenPercentage")) : O.Key)+TEXT("    ")+O.Read()+
                         (O.Available() ? TEXT("  →  ")+O.Target : FString(TEXT("    —"))));
                 })]];
         }
         Box->AddSlot().AutoHeight().Padding(4)[SNew(SHorizontalBox)
             +SHorizontalBox::Slot().AutoWidth()[Button(TEXT("Sauver et appliquer / Back up and apply"),[this]{
-                if (FMessageDialog::Open(EAppMsgType::YesNo,Txt(TEXT("Appliquer les essais cochés à tout l’éditeur après sauvegarde ?\nApply checked trials across the editor after backup?")))==EAppReturnType::Yes)
+                if (FMessageDialog::Open(EAppMsgType::YesNo,Txt(TEXT("Sauvegarder et appliquer les essais cochés ? Les variables de console sont globales.\nBack up and apply selected trials? Console variables are global.")))==EAppReturnType::Yes)
                 {
                     Trial.Apply(Options);
                     for (auto& O:Options) O.Checked=false;
@@ -265,6 +291,59 @@ class FDoctor : public IModuleInterface
         Tab=Panel;
         return Panel;
     }
+#if WITH_DEV_AUTOMATION_TESTS
+    bool FixedQA=false, OldPreview=false;
+    int32 OldPercent=0;
+    void ResizeQA(const FString& Mode)
+    {
+        auto* C=GCurrentLevelEditingViewportClient;
+        if (!C || !C->GetEditorViewportWidget()) return;
+        auto V=C->GetEditorViewportWidget()->GetSceneViewport();
+        if (!V || V.Get()!=View()) return;
+        if (Mode==TEXT("Reset"))
+        {
+            if (!FixedQA) return;
+            V->SetFixedViewportSize(0,0);
+            C->SetPreviewScreenPercentage(OldPercent);
+            C->SetPreviewingScreenPercentage(OldPreview);
+            FixedQA=false;
+        }
+        else
+        {
+            if (!FixedQA)
+            {
+                OldPreview=C->IsPreviewingScreenPercentage();
+                OldPercent=C->GetPreviewScreenPercentage();
+                const FString Backup=Root()/TEXT("Backups")/(FGuid::NewGuid().ToString()+TEXT("-view.tsv"));
+                const FString Body=FString::Printf(TEXT("Width\tHeight\tPreview\tPercent\n%d\t%d\t%d\t%d\n"),
+                    V->GetSizeXY().X,V->GetSizeXY().Y,int32(OldPreview),OldPercent);
+                FString Verify;
+                IFileManager::Get().MakeDirectory(*FPaths::GetPath(Backup),true);
+                if (!FFileHelper::SaveStringToFile(Body,*Backup) || !FFileHelper::LoadFileToString(Verify,*Backup) || Body!=Verify) return;
+                FixedQA=true;
+            }
+            const int32 Scale=Mode==TEXT("HD") ? 1:2;
+            V->SetFixedViewportSize(1920*Scale,1080*Scale);
+            C->SetPreviewScreenPercentage(100);
+            C->SetPreviewingScreenPercentage(true);
+            A={};
+        }
+        UE_LOG(LogTemp,Display,TEXT("PerfDoctor QA %s %dx%d preview=%d percent=%d"),*Mode,
+            V->GetSizeXY().X,V->GetSizeXY().Y,int32(C->IsPreviewingScreenPercentage()),C->GetPreviewScreenPercentage());
+    }
+    void TrialQA(int32 Index)
+    {
+        if (Running || !A.Fps || !Trial.Active.IsEmpty() || !Options.IsValidIndex(Index)) return;
+        FOption O=Options[Index];
+        O.Cached=Var(O.Key);
+        if (!O.Available()) { UE_LOG(LogTemp,Warning,TEXT("PerfDoctor QA N/A %s"),*O.Key); return; }
+        O.Preview=O.Read();
+        O.Checked=true;
+        if (!Trial.Apply({O})) { UE_LOG(LogTemp,Warning,TEXT("PerfDoctor QA %s"),*Trial.Status); return; }
+        AutoRestore=true;
+        Begin(true);
+    }
+#endif
 public:
     void StartupModule() override
     {
@@ -277,6 +356,7 @@ public:
                 Begin(A.Fps>0);
             }),ECVF_Default);
 #if WITH_DEV_AUTOMATION_TESTS
+    // Test harness is only registered in explicitly opted-in, unattended, offscreen runs.
         if (FApp::IsUnattended() && FParse::Param(FCommandLine::Get(),TEXT("RenderOffscreen")) &&
             FParse::Param(FCommandLine::Get(),TEXT("PerfDoctorTrialQA")))
         {
@@ -290,16 +370,13 @@ public:
                     }
                 }),ECVF_Default);
             TestCommand=IConsoleManager::Get().RegisterConsoleCommand(TEXT("PerfDoctor.QA.Bloom"),
-                TEXT("Essai hors écran / Offscreen trial"),FConsoleCommandDelegate::CreateLambda([this]{
-                    if (Running || !A.Fps || !Trial.Active.IsEmpty()) return;
-                    FOption O=Options.Last();
-                    O.Cached=Var(O.Key);
-                    if (!O.Available()) return;
-                    O.Preview=O.Cached->GetString();
-                    O.Checked=true;
-                    if (!Trial.Apply({O})) return;
-                    AutoRestore=true;
-                    Begin(true);
+                TEXT("Essai hors écran / Offscreen trial"),FConsoleCommandDelegate::CreateLambda([this]{TrialQA(4);}),ECVF_Default);
+            BenchCommand=IConsoleManager::Get().RegisterConsoleCommand(TEXT("PerfDoctor.QA.Run"),
+                TEXT("Banc d’essai / Benchmark"),FConsoleCommandWithArgsDelegate::CreateLambda([this](const TArray<FString>& Args){
+                    if (Args.Num()!=1 || Running || !Trial.Active.IsEmpty()) return;
+                    if (Args[0]==TEXT("HD") || Args[0]==TEXT("UHD") || Args[0]==TEXT("Reset")) ResizeQA(Args[0]);
+                    else if (Args[0]==TEXT("A")) Begin(false);
+                    else if (Args[0].IsNumeric()) TrialQA(FCString::Atoi(*Args[0]));
                 }),ECVF_Default);
         }
 #endif
@@ -313,6 +390,7 @@ public:
         if (auto P=Tab.Pin()) P->RequestCloseTab();
         if (Command) IConsoleManager::Get().UnregisterConsoleObject(Command,false);
         if (TestCommand) IConsoleManager::Get().UnregisterConsoleObject(TestCommand,false);
+        if (BenchCommand) IConsoleManager::Get().UnregisterConsoleObject(BenchCommand,false);
         if (DrawCommand) IConsoleManager::Get().UnregisterConsoleObject(DrawCommand,false);
         UToolMenus::UnRegisterStartupCallback(this);
         UToolMenus::UnregisterOwner(this);
