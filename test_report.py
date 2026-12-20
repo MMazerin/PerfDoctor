@@ -24,6 +24,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "40.00" in page and "1 lignes" in page
     assert "Within budget" in run("FrameTime\n20")
     assert "Check waits" in run("FrameTime,GPUTime\n30,0")
+    frozen = run("FrameTime,GameThreadTime\n" + "30,2008.3\n" * 600)
+    assert "Frozen out-of-range" in frozen and "Blueprint" not in frozen
     for key, word in [("GameThreadTime","Blueprint"), ("RenderThreadTime","draw calls"), ("RHIThreadTime","RHI submissions")]:
         assert word in run("FrameTime," + key + "\n33,25")
     for data in ("", "FrameTime\n0\ninf", "Other\n10"):
