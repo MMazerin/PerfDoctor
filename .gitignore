@@ -4,3 +4,7 @@ __pycache__/
 *.zip
 Saved/
 Intermediate/
+Binaries/
+*.pdb
+*.log
+/PerfDoctor/Config/FilterPlugin.ini

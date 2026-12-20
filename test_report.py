@@ -3,7 +3,7 @@ import tempfile
 import sys
 import json
 
-root = Path(__file__).parent / "PerfDoctor"
+root = Path(__file__).parent / "Legacy/PerfDoctor"
 json.loads((root / "PerfDoctor.uplugin").read_text())
 scripts = root / "Content/Python"
 for script in scripts.glob("*.py"):

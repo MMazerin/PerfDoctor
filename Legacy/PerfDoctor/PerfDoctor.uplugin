@@ -1,0 +1,12 @@
+{
+ "FileVersion": 3,
+ "Version": 2,
+ "VersionName": "0.1.1",
+ "FriendlyName": "mm. PerfDoctor",
+ "Description": "Diagnostic de cadence Unreal / Unreal frame pacing diagnostics",
+ "Category": "Profiling",
+ "EnabledByDefault": false,
+ "CanContainContent": true,
+ "IsBetaVersion": true,
+ "Plugins": [{"Name":"PythonScriptPlugin","Enabled":true}]
+}

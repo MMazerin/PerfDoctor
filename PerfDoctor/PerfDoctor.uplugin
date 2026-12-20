@@ -1,12 +1,12 @@
 {
  "FileVersion": 3,
- "Version": 2,
- "VersionName": "0.1.1",
+ "Version": 3,
+ "VersionName": "0.2.0",
  "FriendlyName": "mm. PerfDoctor",
- "Description": "Diagnostic de cadence Unreal et Pixotope / Unreal and Pixotope frame pacing diagnostics",
+ "Description": "Diagnostic et réglages réversibles pour Unreal / Diagnostics and reversible tuning for Unreal",
  "Category": "Profiling",
- "EnabledByDefault": false,
- "CanContainContent": true,
+ "CreatedBy": "MMazerin",
+ "CanContainContent": false,
  "IsBetaVersion": true,
- "Plugins": [{"Name":"PythonScriptPlugin","Enabled":true}]
+ "Modules": [{"Name":"PerfDoctor","Type":"Editor","LoadingPhase":"PostEngineInit","PlatformAllowList":["Win64"]}]
 }
