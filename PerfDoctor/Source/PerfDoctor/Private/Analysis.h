@@ -4,12 +4,45 @@ namespace PD
 struct FSample
 {
     double Ms[5];
+    double BeginGap=0, ToView=0, AfterView=0, GameWait=0, RenderWait=0, GC=0, Draw=0;
+    int32 Cycles=1;
+};
+
+struct FSpikeStats
+{
+    int32 Over=0, GPU=0, Game=0, Wait=0, Garbage=0, Skipped=0, Run=0, Longest=0, Worst=0;
+    double Peak=0;
+
+    void Add(const FSample& S, double Budget, int32 Index)
+    {
+        if (S.Ms[0]<=Budget) { Run=0; return; }
+        ++Over;
+        Longest=FMath::Max(Longest,++Run);
+        if (S.Ms[0]>Peak) { Peak=S.Ms[0]; Worst=Index; }
+        GPU+=S.Ms[3]>Budget;
+        Game+=S.Ms[1]>Budget;
+        Wait+=S.GameWait>Budget*.5;
+        Garbage+=S.GC>0;
+        Skipped+=S.Cycles>1;
+    }
+
+    FString Describe(double Budget, bool GameValid, bool GPUValid) const
+    {
+        if (!Over) return FString();
+        return FString::Printf(TEXT("Pire image / Worst frame  #%d  ·  %.2f ms    |    Série max / Longest run  %d\n")
+            TEXT("Au-dessus de %.2f ms / Above %.2f ms    ·    GPU %s    ·    Jeu / Game %s\n")
+            TEXT("Attente jeu / Game wait > %.2f ms   %d    ·    GC %d    ·    Cycles multiples / Multiple ticks %d\n")
+            TEXT("Coïncidences, compteurs parfois décalés / Overlaps, counters may lag"),
+            Worst,Peak,Longest,Budget,Budget,GPUValid ? *FString::FromInt(GPU):TEXT("—"),
+            GameValid ? *FString::FromInt(Game):TEXT("—"),Budget*.5,Wait,Garbage,Skipped);
+    }
 };
 struct FResult
 {
     double Fps=0, P95=0, Low=0, GPU50=0, GPU95=0;
     int32 Miss=0, Spike=0;
     FString Head, Detail, Advice;
+    FString Overruns, WorstRows;
     TArray<double> Times;
 
     void Analyze(const TArray<FSample>& Frames, double Target)
@@ -18,9 +51,11 @@ struct FResult
         if (Frames.IsEmpty() || Target<=0) return;
         const double Budget=1000./Target;
         double Sum=0, Tail=0;
+        FSpikeStats Events;
         for (const auto& S: Frames)
         {
             Times.Add(S.Ms[0]);
+            Events.Add(S,Budget,Times.Num());
             Sum+=S.Ms[0];
             Miss+=S.Ms[0]>Budget;
         }
@@ -42,6 +77,7 @@ struct FResult
             TEXT("Isoler ombres et réflexions avec ProfileGPU / Isolate shadows and reflections with ProfileGPU"),
             TEXT("Vérifier les attentes RHI / Check RHI waits")};
         TArray<TPair<int32,FString>> Ranked;
+        bool GameValid=false;
         for (int32 J=0; J<5; ++J)
         {
             TArray<double> V;
@@ -60,6 +96,7 @@ struct FResult
             }
             const double Median=(V[(V.Num()-1)/2]+V[V.Num()/2])*.5;
             const double Percentile=V[FMath::CeilToInt(.95*V.Num())-1];
+            if (J==1 && V.Num()>=N*.9) GameValid=true;
             if (J==3 && V.Num()>=N*.9) { GPU50=Median; GPU95=Percentile; }
             Detail+=FString::Printf(TEXT("P50  %.2f    P95  %.2f    Max  %.2f ms    ·    n=%d\n"),
                 Median,Percentile,V.Last(),V.Num());
@@ -68,6 +105,21 @@ struct FResult
                 const TCHAR* Confidence=(Hits>=10 && Hits*2>=Miss && V.Num()>=N*.9)
                     ? TEXT("modérée / moderate") : TEXT("faible / low");
                 Ranked.Emplace(Hits,FString::Printf(TEXT("%s   %d/%d   ·   %s\n%s\n"),Names[J],Hits,Miss,Confidence,Tips[J]));
+            }
+        }
+        Overruns=Events.Describe(Budget,GameValid,GPU50>0);
+        if (Miss)
+        {
+            TArray<int32> Indices;
+            for (int32 I=0;I<N;++I) if (Frames[I].Ms[0]>Budget) Indices.Add(I);
+            Indices.Sort([&Frames](int32 L,int32 R){return Frames[L].Ms[0]>Frames[R].Ms[0];});
+            WorstRows=TEXT("Dépassements / Overruns · ms\n#   Image/Frame  GPU  Jeu/Game  Attente/Wait  GC  Après vue/After view\n");
+            auto Value=[](double V,bool Valid){return Valid && V>0 ? FString::Printf(TEXT("%.2f"),V) : FString(TEXT("—"));};
+            for (int32 J=0;J<FMath::Min(Indices.Num(),8);++J)
+            {
+                const auto& R=Frames[Indices[J]];
+                WorstRows+=FString::Printf(TEXT("%3d  %9.2f  %6s  %8s  %8.2f  %6.2f  %8.2f\n"),
+                    Indices[J]+1,R.Ms[0],*Value(R.Ms[3],GPU50>0),*Value(R.Ms[1],GameValid),R.GameWait,R.GC,R.AfterView);
             }
         }
         Ranked.Sort([](const auto& A,const auto& B){return A.Key>B.Key;});

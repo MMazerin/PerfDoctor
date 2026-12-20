@@ -1,6 +1,6 @@
-# mm. PerfDoctor · 0.3.0 β
+# mm. PerfDoctor · 0.4.0 β
 
-**[Unreal Editor 5.9 · Windows x64 · ZIP](https://github.com/MMazerin/PerfDoctor/releases/tag/v0.3.0)**
+**[Unreal Editor 5.9 · Windows x64 · ZIP](https://github.com/MMazerin/PerfDoctor/releases/tag/v0.4.0)**
 
 ## Français
 
@@ -13,6 +13,14 @@ Mesurez une scène, sélectionnez des réglages temporaires et comparez deux cap
 3. Vérifiez les pistes, puis cochez un essai à la fois. Les options sans réduction possible, verrouillées ou de priorité supérieure sont grisées. Vérifiez la valeur proposée et confirmez **Sauver et appliquer**. Pour la vue éditeur, l’essai à 85 % utilise la prévisualisation de résolution interne de cette vue. La taille de sortie reste identique. Les variables de console sont globales. Ces essais peuvent dégrader l’image. La limite des ombres classiques peut être sans effet avec des ombres virtuelles.
 4. Attendez la stabilisation puis lancez **B · Comparer** avec le même cadrage, le même trajet et la même résolution de sortie. Utilisez **Mesurer B puis restaurer** pour retirer les essais dès la fin ou en cas d’annulation. Le changement de niveau ou de dimensions de la vue invalide la comparaison. Dans la vue éditeur, dix poses sont comparées et un écart supérieur à 10 cm ou 1° déclenche un avertissement. Une baisse du P95 et une hausse du 1 % low sont favorables. Vérifiez aussi l’image. Répétez pour écarter un effet de chauffe. **Restaurer** retire les essais. Fermer l’onglet déclenche aussi la restauration.
 5. Ouvrez **Rapport** puis choisissez **Imprimer** et une imprimante PDF. Les rapports HTML locaux peuvent contenir des noms de ressources. La commande console `PerfDoctor.Capture` lance A puis B pour les mesures suivantes sans ouvrir le panneau.
+
+### Comparer les images et localiser les attentes
+
+Hors mesure, cliquez sur **Enregistrer la vue PNG** avant l’essai, pendant la prévisualisation et après restauration. Les images restent dans `Saved/PerfDoctor/Images`. Comparez à taille réelle les contours fins, les caractères et les motifs répétitifs. Laissez la vue se stabiliser après chaque lecture de pixels.
+
+À 50 i/s, chaque intervalle supérieur à 20 ms dépasse le budget. Le rapport donne la série la plus longue et détaille jusqu’à huit dépassements. Le CSV voisin du HTML contient les 600 intervalles. Consultez les attentes des threads de jeu et de rendu, le ramasse-miettes et les durées avant le début du cycle, jusqu’au rendu de la vue puis jusqu’au relevé. Ces phases décrivent le temps écoulé côté CPU. Les compteurs peuvent se recouvrir.
+
+Pour approfondir, enregistrez une trace CPU dans Unreal Insights. Examinez le thread de jeu entre deux marqueurs `PerfDoctor_Sample` consécutifs de la même capture. Si une attente domine, inspectez aussi les tâches et le thread de rendu. Répétez sans trace pour vérifier le coût de l’instrumentation.
 
 ### Vérifier le gain GPU
 
@@ -37,6 +45,14 @@ Measure a scene, select temporary settings and compare two captures in a Slate p
 3. Review the checks and select one trial at a time. Options that cannot be reduced, are locked or have higher priority are disabled. Check the proposed value and confirm **Back up and apply**. In the editor viewport, the 85% trial uses that view’s internal resolution preview. Output size stays the same. Console variables are global. Trials may reduce image quality. Virtual shadows may ignore the conventional shadow limit.
 4. Let the scene settle and run **B · Compare** with the same framing, path and output resolution. Choose **Measure B then restore** to remove trials at completion or cancellation. A level or viewport size change invalidates the comparison. In the editor viewport, ten poses are compared and a difference above 10 cm or 1° triggers a warning. Lower P95 and higher 1% low are favorable. Check image quality too. Repeat to rule out warm-up effects. **Restore** removes trials. Closing the tab also triggers restoration.
 5. Open **Report**, choose **Print** and select a PDF printer. Local HTML reports may include asset names. The console command `PerfDoctor.Capture` runs A and then B for subsequent measurements without opening the panel.
+
+### Compare images and locate waits
+
+Outside timed captures, click **Save viewport PNG** before the trial, during preview and after restoration. Images stay in `Saved/PerfDoctor/Images`. Compare fine edges, lettering and repeating patterns at actual size. Let the view settle after each pixel readback.
+
+At 50 fps, every interval above 20 ms exceeds budget. The report shows the longest streak and details up to eight overruns. The CSV beside the HTML contains all 600 intervals. Check game and render thread waits, garbage collection and elapsed time before frame start, through viewport rendering and then to sampling. These phases describe CPU wall time. Counters may overlap.
+
+For a closer look, record a CPU trace in Unreal Insights. Inspect the game thread between consecutive `PerfDoctor_Sample` markers in the same capture. If a wait dominates, inspect tasks and the render thread too. Repeat without tracing to check instrumentation overhead.
 
 ### Checking GPU gains
 

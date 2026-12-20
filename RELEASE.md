@@ -1,21 +1,19 @@
-# mm. PerfDoctor 0.3.0 β · Unreal Editor 5.9.0 · Win64
+# mm. PerfDoctor 0.4.0 β · Unreal Editor 5.9.0 · Win64 · BuildId 61469031
 
 ## Français
 
-- Résolution interne à 85 % via la prévisualisation de la vue éditeur. Le mode et le pourcentage d’origine sont sauvegardés puis restaurés.
-- Comparaison du temps GPU médian et du P95 entre A et B. Les données GPU trop incomplètes sont signalées.
-- Après **Mesurer B puis restaurer**, relancez A sur le même trajet. Le rapport compare B aux deux témoins et indique si leur variation couvre l’écart mesuré.
-- Avertissement quand les ombres virtuelles limitent la pertinence du réglage d’ombres classiques.
-- Essais hors écran en 1920 × 1080 et 3840 × 2160. La cadence en production varie selon la scène et la machine. Contrôlez aussi la qualité visuelle.
+- Enregistrez la vue en PNG entre les mesures pour comparer la qualité avant, pendant et après un essai.
+- Repérez les séries hors budget et examinez les huit pires dépassements dans le rapport HTML.
+- Retrouvez les 600 intervalles en CSV, avec les attentes, les phases du cycle et le ramasse-miettes. Le marqueur CPU `PerfDoctor_Sample` facilite le recoupement dans Unreal Insights.
+- Tests de régression et essais hors écran en 1080p et 4K avec sauvegarde et restauration. Les attentes indiquent où chercher. L’identification de la tâche bloquante nécessite une trace.
 
-Binaire pour le build 61469031. Fermez Unreal et déplacez l’ancienne version hors de Plugins avant de décompresser le ZIP dans Plugins.
+Fermez Unreal et sauvegardez la version précédente hors de Plugins. Extrayez le dossier PerfDoctor dans Plugins. Recompilez pour tout autre build.
 
 ## English
 
-- 85% internal resolution through editor viewport preview. The original mode and percentage are backed up and restored.
-- Median GPU time and P95 comparison between A and B. Insufficient GPU samples are flagged.
-- After **Measure B then restore**, run A again on the same path. The report compares B against both baselines and indicates whether their spread covers the difference.
-- Warning when virtual shadows limit the relevance of conventional shadow settings.
-- Offscreen tests at 1920 × 1080 and 3840 × 2160. Production frame rates vary by scene and hardware. Check image quality too.
+- Save viewport PNGs between measurements to compare quality before, during and after a trial.
+- Find over-budget streaks and inspect the eight worst overruns in the HTML report.
+- Review all 600 intervals in CSV with waits, frame phases and garbage collection. Use the `PerfDoctor_Sample` CPU marker to correlate events in Unreal Insights.
+- Regression tests and offscreen 1080p and 4K trials with backup and restore. Waits indicate where to investigate. Identifying the blocking task requires a trace.
 
-Binary for build 61469031. Close Unreal and move the previous version outside Plugins before extracting the ZIP into Plugins.
+Close Unreal and back up the previous version outside Plugins. Extract the PerfDoctor folder into Plugins. Rebuild for any other build.

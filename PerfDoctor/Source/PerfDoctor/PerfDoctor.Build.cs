@@ -7,7 +7,7 @@ public class PerfDoctor : ModuleRules
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         PrivateDependencyModuleNames.AddRange(new[] {
             "Core", "CoreUObject", "Engine", "UnrealEd", "Slate", "SlateCore",
-            "ToolMenus", "RenderCore", "RHI", "InputCore"
+            "ToolMenus", "RenderCore", "RHI", "InputCore", "ImageCore"
         });
     }
 }

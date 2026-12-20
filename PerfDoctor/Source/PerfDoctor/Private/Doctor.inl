@@ -30,6 +30,9 @@ class FDoctor : public IModuleInterface
     int32 Warmup=0;
     bool Running=false, Second=false;
     FDelegateHandle TickHandle, RenderHandle;
+    FDelegateHandle StartHandle, PreGC, PostGC;
+    double FrameStart=0, DrawEnd=0, GCStart=0, GCSeconds=0, ExplicitDraw=0;
+    int32 Cycles=0;
     bool Drew=false, Changed=false, AutoRestore=false;
     bool CanRecheck=false, CleanRestore=false;
     FResult LastTrial;
@@ -63,6 +66,7 @@ class FDoctor : public IModuleInterface
         if (Dim.X<1 || Dim.Y<1) return;
         if (!StartView) { StartView=V; Size=Dim; }
         Changed |= StartView!=V || Dim!=Size;
+        DrawEnd=FPlatformTime::Seconds();
         Drew=true;
     }
     void Register()
@@ -84,6 +88,8 @@ class FDoctor : public IModuleInterface
         StartWorld=World();
         Changed=Drew=false;
         Last=FPlatformTime::Seconds();
+        FrameStart=DrawEnd=GCStart=GCSeconds=ExplicitDraw=0;
+        Cycles=0;
         Warmup=30;
         Settings.Empty();
         for (auto& O:Options)
@@ -92,6 +98,12 @@ class FDoctor : public IModuleInterface
             if (O.Cached) Settings+=(O.ViewClient() ? FString(TEXT("Viewport.ScreenPercentage")) : O.Key)+TEXT(" = ")+O.Read()+TEXT("\n");
         }
         RenderHandle=UGameViewportClient::OnViewportRendered().AddRaw(this,&FDoctor::Rendered);
+        StartHandle=FCoreDelegates::OnBeginFrame.AddLambda([this]{FrameStart=FPlatformTime::Seconds(); ++Cycles;});
+        PreGC=FCoreUObjectDelegates::GetPreGarbageCollectDelegate().AddLambda([this]{GCStart=FPlatformTime::Seconds();});
+        PostGC=FCoreUObjectDelegates::GetPostGarbageCollect().AddLambda([this]{
+            if (GCStart>0) GCSeconds+=FPlatformTime::Seconds()-GCStart;
+            GCStart=0;
+        });
         TickHandle=FCoreDelegates::OnEndFrame.AddRaw(this,&FDoctor::Tick);
     }
     void Stop()
@@ -100,6 +112,9 @@ class FDoctor : public IModuleInterface
         {
             FCoreDelegates::OnEndFrame.Remove(TickHandle);
             UGameViewportClient::OnViewportRendered().Remove(RenderHandle);
+            FCoreDelegates::OnBeginFrame.Remove(StartHandle);
+            FCoreUObjectDelegates::GetPreGarbageCollectDelegate().Remove(PreGC);
+            FCoreUObjectDelegates::GetPostGarbageCollect().Remove(PostGC);
         }
         Running=false;
         if (AutoRestore)
@@ -125,9 +140,15 @@ class FDoctor : public IModuleInterface
         }
         if (!Drew) return;
         Drew=false;
+        const double Previous=Last;
         Last=Now;
+        const double GCms=GCSeconds*1000., DrawMs=ExplicitDraw*1000.;
+        const int32 Count=Cycles;
+        Cycles=0;
+        GCSeconds=ExplicitDraw=0;
         if (Warmup>0){--Warmup;return;}
         if (Dt<=0) return;
+        TRACE_CPUPROFILER_EVENT_SCOPE(PerfDoctor_Sample);
         if (!GEditor->PlayWorld && GCurrentLevelEditingViewportClient && Samples.Num()%60==0)
         {
             const auto* Camera=GCurrentLevelEditingViewportClient;
@@ -135,7 +156,11 @@ class FDoctor : public IModuleInterface
         }
         Samples.Add(FSample{{Dt,FPlatformTime::ToMilliseconds(GGameThreadTime),
             FPlatformTime::ToMilliseconds(GRenderThreadTime),GDynamicRHI ? FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()) : 0.,
-            FPlatformTime::ToMilliseconds(GRHIThreadTime)}});
+            FPlatformTime::ToMilliseconds(GRHIThreadTime)},
+            (FMath::Clamp(FrameStart,Previous,DrawEnd)-Previous)*1000.,
+            (DrawEnd-FMath::Clamp(FrameStart,Previous,DrawEnd))*1000.,
+            (Now-DrawEnd)*1000.,FPlatformTime::ToMilliseconds(GGameThreadWaitTime),
+            FPlatformTime::ToMilliseconds(GRenderThreadWaitTime),GCms,DrawMs,Count});
         if (Samples.Num()<600) return;
         const bool Restoring=AutoRestore;
         Scene=Inspect(World());
@@ -183,12 +208,32 @@ class FDoctor : public IModuleInterface
         Export();
         UE_LOG(LogTemp,Display,TEXT("PerfDoctor %s %s %s"),*Current.Head,*Delta,*Output);
     }
+    void Snapshot()
+    {
+        if (Running) return;
+        Notice=TEXT("Échec PNG · vérifier la vue active / PNG failed · check active viewport");
+        FViewport* V=View();
+        if (!V || !GDynamicRHI) return;
+        const FIntPoint Dim=V->GetSizeXY();
+        TArray<FColor> Pixels;
+        if (Dim.X<=0 || Dim.Y<=0 || !GetViewportScreenShot(V,Pixels) || Pixels.Num()!=int64(Dim.X)*Dim.Y) return;
+        for (auto& P:Pixels) P.A=255;
+        const FString Dir=Root()/TEXT("Images");
+        IFileManager::Get().MakeDirectory(*Dir,true);
+        const FString Filename=Dir/FString::Printf(TEXT("View-%dx%d-%s-%s.png"),Dim.X,Dim.Y,
+            *FDateTime::Now().ToString(TEXT("%Y%m%d-%H%M%S")),*FGuid::NewGuid().ToString().Left(8));
+        if (FImageUtils::SaveImageByExtension(*Filename,FImageView(Pixels.GetData(),Dim.X,Dim.Y)))
+        {
+            Notice=TEXT("PNG · ")+Filename;
+            UE_LOG(LogTemp,Display,TEXT("PerfDoctor PNG %s"),*Filename);
+        }
+    }
     void Export()
     {
         FString Report=FString::Printf(TEXT("%.3f fps · %.3f ms\n%s\n"),Target,1000./Target,*ViewInfo);
         if (Second) Report+=TEXT("A\n")+A.Head+TEXT("\n")+BaselineSettings+TEXT("\nB\n");
         Report+=Current.Head+TEXT("\n")+Delta+TEXT("\n\n")+Current.Detail+TEXT("\n")+Current.Advice+
-            TEXT("\n\n")+Settings+TEXT("\n")+Scene;
+            TEXT("\n")+Current.Overruns+TEXT("\n")+Current.WorstRows+TEXT("\n\n")+Settings+TEXT("\n")+Scene;
         Report=Report.Replace(TEXT("&"),TEXT("&amp;")).Replace(TEXT("<"),TEXT("&lt;")).Replace(TEXT(">"),TEXT("&gt;"));
         FString Points;
         double Peak=1000./Target;
@@ -200,6 +245,18 @@ class FDoctor : public IModuleInterface
             TEXT("<pre>")+Report+TEXT("</pre>");
         IFileManager::Get().MakeDirectory(*Root(),true);
         Output=Root()/(TEXT("PerfDoctor-")+FDateTime::Now().ToString(TEXT("%Y%m%d-%H%M%S-"))+FGuid::NewGuid().ToString().Left(6)+TEXT(".html"));
+        FString Rows=TEXT("Frame,ElapsedMs,FrameMs,GameMs,RenderMs,GPUMs,RHIMs,GameWaitMs,RenderWaitMs,PreBeginMs,BeginToViewMs,AfterViewMs,GCMs,Ticks,OverBudget,TestDrawMs\n");
+        double Elapsed=0;
+        int32 Index=0;
+        for (const FSample& S:Samples)
+        {
+            Rows+=FString::Printf(TEXT("%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f\n"),
+                ++Index,Elapsed,S.Ms[0],S.Ms[1],S.Ms[2],S.Ms[3],S.Ms[4],S.GameWait,S.RenderWait,
+                S.BeginGap,S.ToView,S.AfterView,S.GC,S.Cycles,int32(S.Ms[0]>1000./Target),S.Draw);
+            Elapsed+=S.Ms[0];
+        }
+        if (!FFileHelper::SaveStringToFile(Rows,*FPaths::ChangeExtension(Output,TEXT("csv")),FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+            Notice=TEXT("Échec du CSV / CSV export failed");
         if (!FFileHelper::SaveStringToFile(Doc,*Output,FFileHelper::EEncodingOptions::ForceUTF8))
         {
             Output.Empty();
@@ -224,7 +281,7 @@ class FDoctor : public IModuleInterface
                 .IsEnabled_Lambda([Enabled]{return Enabled();})
                 .OnClicked_Lambda([Action]{Action();return FReply::Handled();});
         };
-        Line([]{return TEXT("mm. PerfDoctor    /    Unreal    0.3.0");},Mint,17);
+        Line([]{return TEXT("mm. PerfDoctor    /    Unreal    0.4.0");},Mint,17);
         Line([]{return TEXT("01    Cadence cible / Target frame rate");},Mint,12);
         Box->AddSlot().AutoHeight().Padding(4)[SNew(SSpinBox<double>).MinValue(1.).MaxValue(240.)
             .Value_Lambda([this]{return Target;}).IsEnabled_Lambda([this]{return !Running && Trial.Active.IsEmpty();})
@@ -238,6 +295,7 @@ class FDoctor : public IModuleInterface
         Line([this]{return Running ? FString(TEXT("Capture en cours / Recording…")) : ViewInfo+TEXT("\n")+Current.Head;},Mint,13);
         Line([this]{return Delta;},Amber,11);
         Line([this]{return Current.Detail;});
+        Line([this]{return Current.Overruns;},Amber);
         Line([]{return TEXT("02    Pistes et confiance / Checks and confidence");},Mint,12);
         Line([this]{return Current.Fps ? Current.Advice : FString(TEXT("Mesurer A avant les essais / Capture A before testing"));});
         Line([this]{
@@ -280,6 +338,8 @@ class FDoctor : public IModuleInterface
             Begin(true);
         },[this]{return !Running && A.Fps>0 && !Trial.Active.IsEmpty();})];
         Line([this]{return Trial.Status;},Amber);
+        Box->AddSlot().AutoHeight().Padding(4)[Button(TEXT("Enregistrer la vue PNG / Save viewport PNG"),
+            [this]{Snapshot();},[this]{return !Running && View()!=nullptr;})];
         Line([]{return TEXT("03    Scène et mémoire / Scene and memory");},Mint,12);
         Line([this]{return Scene;});
         Box->AddSlot().AutoHeight().Padding(4)[SNew(SHorizontalBox)
@@ -361,19 +421,37 @@ public:
             FParse::Param(FCommandLine::Get(),TEXT("PerfDoctorTrialQA")))
         {
             DrawCommand=IConsoleManager::Get().RegisterConsoleCommand(TEXT("PerfDoctor.QA.Draw"),
-                TEXT("Dessiner une vue hors écran / Draw one offscreen view"),FConsoleCommandDelegate::CreateLambda([]{
+                TEXT("Dessiner une vue hors écran / Draw one offscreen view"),FConsoleCommandDelegate::CreateLambda([this]{
                     if (!GEditor || GEditor->PlayWorld) return;
                     if (FViewport* V=View())
                     {
                         if (V->GetSizeXY()==FIntPoint::ZeroValue) V->SetInitialSize(FIntPoint(1280,720));
-                        if (V->GetSizeXY().X>0 && V->GetSizeXY().Y>0) V->Draw(false);
+                        if (V->GetSizeXY().X>0 && V->GetSizeXY().Y>0)
+                        {
+                            TRACE_CPUPROFILER_EVENT_SCOPE(PerfDoctor_OffscreenDraw);
+                            const double T=FPlatformTime::Seconds();
+                            V->Draw(false);
+                            if (Running) ExplicitDraw+=FPlatformTime::Seconds()-T;
+                        }
                     }
                 }),ECVF_Default);
             TestCommand=IConsoleManager::Get().RegisterConsoleCommand(TEXT("PerfDoctor.QA.Bloom"),
                 TEXT("Essai hors écran / Offscreen trial"),FConsoleCommandDelegate::CreateLambda([this]{TrialQA(4);}),ECVF_Default);
             BenchCommand=IConsoleManager::Get().RegisterConsoleCommand(TEXT("PerfDoctor.QA.Run"),
                 TEXT("Banc d’essai / Benchmark"),FConsoleCommandWithArgsDelegate::CreateLambda([this](const TArray<FString>& Args){
-                    if (Args.Num()!=1 || Running || !Trial.Active.IsEmpty()) return;
+                    if (Args.Num()!=1 || Running) return;
+                    if (Args[0]==TEXT("PNG")) { Snapshot(); return; }
+                    if (Args[0]==TEXT("Restore")) { Trial.Restore(); return; }
+                    if (!Trial.Active.IsEmpty()) return;
+                    if (Args[0]==TEXT("Preview85"))
+                    {
+                        FOption O=Options[0];
+                        O.Cached=Var(O.Key);
+                        O.Preview=O.Read();
+                        O.Checked=true;
+                        if (!Trial.Apply({O})) UE_LOG(LogTemp,Warning,TEXT("PerfDoctor QA %s"),*Trial.Status);
+                        return;
+                    }
                     if (Args[0]==TEXT("HD") || Args[0]==TEXT("UHD") || Args[0]==TEXT("Reset")) ResizeQA(Args[0]);
                     else if (Args[0]==TEXT("A")) Begin(false);
                     else if (Args[0].IsNumeric()) TrialQA(FCString::Atoi(*Args[0]));
