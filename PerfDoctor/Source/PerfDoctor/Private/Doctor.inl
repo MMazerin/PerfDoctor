@@ -159,8 +159,14 @@ class FDoctor : public IModuleInterface
             FPlatformTime::ToMilliseconds(GRHIThreadTime)},
             (FMath::Clamp(FrameStart,Previous,DrawEnd)-Previous)*1000.,
             (DrawEnd-FMath::Clamp(FrameStart,Previous,DrawEnd))*1000.,
-            (Now-DrawEnd)*1000.,FPlatformTime::ToMilliseconds(GGameThreadWaitTime),
-            FPlatformTime::ToMilliseconds(GRenderThreadWaitTime),GCms,DrawMs,Count});
+            (Now-DrawEnd)*1000.,
+#if ENGINE_MINOR_VERSION >= 3
+            FPlatformTime::ToMilliseconds(GGameThreadWaitTime),
+            FPlatformTime::ToMilliseconds(GRenderThreadWaitTime),
+#else
+            -1.,-1.,
+#endif
+            GCms,DrawMs,Count});
         if (Samples.Num()<600) return;
         const bool Restoring=AutoRestore;
         Scene=Inspect(World());
@@ -222,7 +228,13 @@ class FDoctor : public IModuleInterface
         IFileManager::Get().MakeDirectory(*Dir,true);
         const FString Filename=Dir/FString::Printf(TEXT("View-%dx%d-%s-%s.png"),Dim.X,Dim.Y,
             *FDateTime::Now().ToString(TEXT("%Y%m%d-%H%M%S")),*FGuid::NewGuid().ToString().Left(8));
+#if ENGINE_MINOR_VERSION >= 1
         if (FImageUtils::SaveImageByExtension(*Filename,FImageView(Pixels.GetData(),Dim.X,Dim.Y)))
+#else
+        TArray<uint8> Encoded;
+        FImageUtils::CompressImageArray(Dim.X,Dim.Y,Pixels,Encoded);
+        if (Encoded.Num()>0 && FFileHelper::SaveArrayToFile(Encoded,*Filename))
+#endif
         {
             Notice=TEXT("PNG · ")+Filename;
             UE_LOG(LogTemp,Display,TEXT("PerfDoctor PNG %s"),*Filename);
@@ -281,7 +293,7 @@ class FDoctor : public IModuleInterface
                 .IsEnabled_Lambda([Enabled]{return Enabled();})
                 .OnClicked_Lambda([Action]{Action();return FReply::Handled();});
         };
-        Line([]{return TEXT("mm. PerfDoctor    /    Unreal    0.4.0");},Mint,17);
+        Line([]{return TEXT("mm. PerfDoctor    /    Unreal    0.5.0");},Mint,17);
         Line([]{return TEXT("01    Cadence cible / Target frame rate");},Mint,12);
         Box->AddSlot().AutoHeight().Padding(4)[SNew(SSpinBox<double>).MinValue(1.).MaxValue(240.)
             .Value_Lambda([this]{return Target;}).IsEnabled_Lambda([this]{return !Running && Trial.Active.IsEmpty();})
@@ -352,6 +364,7 @@ class FDoctor : public IModuleInterface
         return Panel;
     }
 #if WITH_DEV_AUTOMATION_TESTS
+#if ENGINE_MINOR_VERSION >= 3
     bool FixedQA=false, OldPreview=false;
     int32 OldPercent=0;
     void ResizeQA(const FString& Mode)
@@ -391,6 +404,9 @@ class FDoctor : public IModuleInterface
         UE_LOG(LogTemp,Display,TEXT("PerfDoctor QA %s %dx%d preview=%d percent=%d"),*Mode,
             V->GetSizeXY().X,V->GetSizeXY().Y,int32(C->IsPreviewingScreenPercentage()),C->GetPreviewScreenPercentage());
     }
+#else
+    void ResizeQA(const FString&) {}
+#endif
     void TrialQA(int32 Index)
     {
         if (Running || !A.Fps || !Trial.Active.IsEmpty() || !Options.IsValidIndex(Index)) return;

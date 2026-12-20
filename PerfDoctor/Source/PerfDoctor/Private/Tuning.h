@@ -21,26 +21,38 @@ struct FOption
 
     FLevelEditorViewportClient* ViewClient() const
     {
+#if ENGINE_MINOR_VERSION < 3
+        return nullptr;
+#else
         return Key==TEXT("r.ScreenPercentage") && GEditor && !GEditor->PlayWorld ?
             GCurrentLevelEditingViewportClient : nullptr;
+#endif
     }
 
     FString Read() const
     {
+#if ENGINE_MINOR_VERSION >= 3
         if (auto* V=ViewClient())
             return FString::FromInt(V->IsPreviewingScreenPercentage() ? V->GetPreviewScreenPercentage() :
                 FMath::RoundToInt(100.f*V->GetDefaultPrimaryResolutionFractionTarget()));
+#endif
         return Cached ? Cached->GetString() : FString(TEXT("—"));
     }
 
     bool Available() const
     {
+#if ENGINE_MINOR_VERSION >= 3
         if (auto* V=ViewClient())
             return V->SupportsPreviewResolutionFraction() && FCString::Atoi(*Read())>FCString::Atoi(*Target);
+#endif
         if (Key==TEXT("r.ScreenPercentage") && GEditor && !GEditor->PlayWorld) return false;
         IConsoleVariable* C = Cached;
         return C && !C->TestFlags(ECVF_ReadOnly) && !C->TestFlags(ECVF_Cheat) &&
+#if ENGINE_MINOR_VERSION >= 4
                (uint32(C->GetFlags()) & uint32(ECVF_SetByMask)) < uint32(ECVF_SetByPreview) &&
+#else
+               (uint32(C->GetFlags()) & uint32(ECVF_SetByMask)) < uint32(ECVF_SetByCode) &&
+#endif
                C->GetFloat() > FCString::Atof(*Target);
     }
 };
@@ -76,6 +88,7 @@ struct FTrial
             const FChange& Item = Active[I];
             if (Item.Priority==ViewPriority)
             {
+#if ENGINE_MINOR_VERSION >= 3
                 auto Widget=ScreenWidget.Pin();
                 auto V=Widget ? Widget->GetViewportClient() : nullptr;
                 if (V && V->IsPreviewingScreenPercentage() && V->GetPreviewScreenPercentage()==FCString::Atoi(*Item.After))
@@ -85,12 +98,19 @@ struct FTrial
                     Clean &= V->GetPreviewScreenPercentage()==StoredPercent && V->IsPreviewingScreenPercentage()==WasPreview;
                 }
                 else Clean=false;
+#endif
                 Active.RemoveAt(I);
                 continue;
             }
             IConsoleVariable* C = Var(Item.Key);
             if (!C) { Clean=false; continue; }
+#if ENGINE_MINOR_VERSION >= 4
             C->Unset(ECVF_SetByPreview,Tag);
+#else
+            if (Priority(C)==Item.Priority && C->GetString()==Item.After)
+                C->SetWithCurrentPriority(*Item.Before);
+            else Clean=false;
+#endif
             Clean &= C->GetString()==Item.Before && Priority(C)==Item.Priority;
             Active.RemoveAt(I);
         }
@@ -113,6 +133,7 @@ struct FTrial
                 Status = TEXT("Valeurs modifiées, resélectionner / Values changed, select again");
                 return false;
             }
+#if ENGINE_MINOR_VERSION >= 3
             if (auto* V=O.ViewClient())
             {
                 ScreenWidget=V->GetEditorViewportWidget();
@@ -124,6 +145,7 @@ struct FTrial
                 Plan.Add({O.Key,O.Preview,O.Target,ViewPriority});
                 continue;
             }
+#endif
             Plan.Add({O.Key, O.Preview, O.Target, Priority(C)});
             Body += FString::Printf(TEXT("%s\t%s\t%s\t%u\n"), *O.Key, *O.Preview, *O.Target, Priority(C));
         }
@@ -148,6 +170,7 @@ struct FTrial
         {
             if (Item.Priority==ViewPriority)
             {
+#if ENGINE_MINOR_VERSION >= 3
                 auto Widget=ScreenWidget.Pin();
                 auto V=Widget ? Widget->GetViewportClient() : nullptr;
                 if (V && V.Get()==GCurrentLevelEditingViewportClient)
@@ -157,6 +180,7 @@ struct FTrial
                     Active.Add(Item);
                     if (V->IsPreviewingScreenPercentage() && V->GetPreviewScreenPercentage()==FCString::Atoi(*Item.After)) continue;
                 }
+#endif
                 Restore();
                 Status=TEXT("Échec de prévisualisation / Preview failed · ")+Status;
                 return false;
@@ -164,11 +188,17 @@ struct FTrial
             IConsoleVariable* C = Var(Item.Key);
             if (C && Priority(C) == Item.Priority && C->GetString() == Item.Before)
             {
+#if ENGINE_MINOR_VERSION >= 4
                 C->Set(*Item.After,ECVF_SetByPreview,Tag);
+                const uint32 Expected=uint32(ECVF_SetByPreview);
+#else
+                C->SetWithCurrentPriority(*Item.After);
+                const uint32 Expected=Item.Priority;
+#endif
                 FChange Actual = Item;
                 Actual.After = C->GetString();
                 Active.Add(Actual);
-                if (C->GetFloat() == FCString::Atof(*Item.After) && Priority(C)==uint32(ECVF_SetByPreview)) continue;
+                if (C->GetFloat() == FCString::Atof(*Item.After) && Priority(C)==Expected) continue;
             }
             Restore();
             Status = TEXT("Échec d’application / Apply failed · ") + Status;

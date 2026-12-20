@@ -57,7 +57,13 @@ bool FPerfDoctorChecks::RunTest(const FString&)
     C->Set(4,ECVF_SetByConsole);
     TestFalse(TEXT("Conflit / Conflict"),T.Restore());
     TestEqual(TEXT("Préservation / Preservation"),C->GetInt(),4);
+#if ENGINE_MINOR_VERSION >= 4
     C->Unset(ECVF_SetByConsole);
+#else
+    Manager.UnregisterConsoleObject(Key,false);
+    C=Manager.RegisterConsoleVariable(Key,5,TEXT("Essai / Test"),ECVF_Default);
+    O[0].Cached=C;
+#endif
     TestEqual(TEXT("Retrait / Unset"),C->GetInt(),5);
     TestTrue(TEXT("Nouvel essai / New trial"),T.Apply(O));
     TestTrue(TEXT("Restauration / Restore"),T.Restore());

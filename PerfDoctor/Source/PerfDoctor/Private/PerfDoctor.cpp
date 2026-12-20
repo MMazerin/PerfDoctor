@@ -14,8 +14,13 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Materials/MaterialInterface.h"
 #include "ToolMenus.h"
+#if ENGINE_MINOR_VERSION >= 2
 #include "RenderTimer.h"
 #include "RHIStats.h"
+#else
+#include "RenderCore.h"
+#include "RHI.h"
+#endif
 #include "DynamicRHI.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "Widgets/Input/SButton.h"

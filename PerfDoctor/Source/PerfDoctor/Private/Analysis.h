@@ -11,6 +11,7 @@ struct FSample
 struct FSpikeStats
 {
     int32 Over=0, GPU=0, Game=0, Wait=0, Garbage=0, Skipped=0, Run=0, Longest=0, Worst=0;
+    bool HasWait=false;
     double Peak=0;
 
     void Add(const FSample& S, double Budget, int32 Index)
@@ -21,6 +22,7 @@ struct FSpikeStats
         if (S.Ms[0]>Peak) { Peak=S.Ms[0]; Worst=Index; }
         GPU+=S.Ms[3]>Budget;
         Game+=S.Ms[1]>Budget;
+        HasWait |= S.GameWait>=0;
         Wait+=S.GameWait>Budget*.5;
         Garbage+=S.GC>0;
         Skipped+=S.Cycles>1;
@@ -31,10 +33,10 @@ struct FSpikeStats
         if (!Over) return FString();
         return FString::Printf(TEXT("Pire image / Worst frame  #%d  ·  %.2f ms    |    Série max / Longest run  %d\n")
             TEXT("Au-dessus de %.2f ms / Above %.2f ms    ·    GPU %s    ·    Jeu / Game %s\n")
-            TEXT("Attente jeu / Game wait > %.2f ms   %d    ·    GC %d    ·    Cycles multiples / Multiple ticks %d\n")
+            TEXT("Attente jeu / Game wait > %.2f ms   %s    ·    GC %d    ·    Cycles multiples / Multiple ticks %d\n")
             TEXT("Coïncidences, compteurs parfois décalés / Overlaps, counters may lag"),
             Worst,Peak,Longest,Budget,Budget,GPUValid ? *FString::FromInt(GPU):TEXT("—"),
-            GameValid ? *FString::FromInt(Game):TEXT("—"),Budget*.5,Wait,Garbage,Skipped);
+            GameValid ? *FString::FromInt(Game):TEXT("—"),Budget*.5,HasWait ? *FString::FromInt(Wait):TEXT("—"),Garbage,Skipped);
     }
 };
 struct FResult
@@ -118,8 +120,8 @@ struct FResult
             for (int32 J=0;J<FMath::Min(Indices.Num(),8);++J)
             {
                 const auto& R=Frames[Indices[J]];
-                WorstRows+=FString::Printf(TEXT("%3d  %9.2f  %6s  %8s  %8.2f  %6.2f  %8.2f\n"),
-                    Indices[J]+1,R.Ms[0],*Value(R.Ms[3],GPU50>0),*Value(R.Ms[1],GameValid),R.GameWait,R.GC,R.AfterView);
+                WorstRows+=FString::Printf(TEXT("%3d  %9.2f  %6s  %8s  %8s  %6.2f  %8.2f\n"),
+                    Indices[J]+1,R.Ms[0],*Value(R.Ms[3],GPU50>0),*Value(R.Ms[1],GameValid),*Value(R.GameWait,R.GameWait>=0),R.GC,R.AfterView);
             }
         }
         Ranked.Sort([](const auto& A,const auto& B){return A.Key>B.Key;});
@@ -162,11 +164,16 @@ inline FString Inspect(UWorld* World)
     {
         FTextureMemoryStats M;
         RHIGetTextureMemoryStats(M);
+#if ENGINE_MINOR_VERSION < 3
+        Info=FString::Printf(TEXT("VRAM dédiée / dedicated  %lld MiB    •    Textures  %lld MiB    •    Pool  %lld MiB   (0 = inconnu / unknown)\n"),
+            (long long)(M.DedicatedVideoMemory/1048576),(long long)(M.AllocatedMemorySize/1048576),(long long)(M.TexturePoolSize/1048576));
+#else
         Info=FString::Printf(TEXT("VRAM dédiée / dedicated  %lld MiB    •    Textures  %llu MiB\nStreaming  %llu MiB    •    Pool  %lld MiB   (0 = inconnu / unknown)\n"),
             (long long)(M.DedicatedVideoMemory/1048576),(unsigned long long)((M.StreamingMemorySize+M.NonStreamingMemorySize)/1048576),
             (unsigned long long)(M.StreamingMemorySize/1048576),(long long)(M.TexturePoolSize/1048576));
         if (M.TexturePoolSize>0 && double(M.StreamingMemorySize)>.9*M.TexturePoolSize)
             Info+=TEXT("Vérifier le pool avec stat streaming / Check pool with stat streaming\n");
+#endif
     }
     for (const TCHAR* Key:{TEXT("r.Nanite"),TEXT("r.DynamicGlobalIlluminationMethod"),TEXT("r.ReflectionMethod"),TEXT("r.Shadow.Virtual.Enable")})
         if (auto* C=Var(Key)) Info+=FString(Key)+TEXT(" = ")+C->GetString()+TEXT("\n");
@@ -184,7 +191,11 @@ inline FString Inspect(UWorld* World)
             int32 Mult=ISM ? ISM->GetInstanceCount() : 1;
             if (Mult<=0) continue;
             ++Count;
+#if ENGINE_MINOR_VERSION >= 3
             Nanite+=M->IsNaniteEnabled();
+#else
+            Nanite+=M->HasValidNaniteData();
+#endif
             Shadows+=C->CastShadow;
             Meshes.FindOrAdd(It->GetActorLabel()+TEXT(" / ")+M->GetName())+=int64(Mult)*M->GetNumTriangles(0);
             for (int32 I=0;I<C->GetNumMaterials();++I)
